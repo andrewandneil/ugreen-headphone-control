@@ -20,7 +20,7 @@ This project is not affiliated with or endorsed by UGREEN.
 | Platform | Status |
 |----------|--------|
 | Linux (BlueZ) | Tested (Fedora, KDE Plasma) |
-| Windows 10/11 | Should work, but **untested**. Feedback welcome. |
+| Windows 11 | Tested with the HiTune Max5c: CLI, headphone auto-detection and the Qt app. Changing settings from inside the Qt app and live updates are not yet tested on Windows. Windows 10 is untested. |
 | macOS | Not supported. Python has no classic-Bluetooth sockets on macOS. |
 
 ## Requirements
