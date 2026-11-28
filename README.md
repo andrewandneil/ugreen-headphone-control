@@ -15,15 +15,25 @@ This project is not affiliated with or endorsed by UGREEN.
   <img src="assets/qt-control-panel.png" alt="The Qt control panel: noise control, equaliser, features, ANC button actions, voice prompts and Dual Link devices" width="420">
 </p>
 
+## Platforms
+
+| Platform | Status |
+|----------|--------|
+| Linux (BlueZ) | Tested (Fedora, KDE Plasma) |
+| Windows 10/11 | Should work, but **untested**. Feedback welcome. |
+| macOS | Not supported. Python has no classic-Bluetooth sockets on macOS. |
+
 ## Requirements
 
-- Linux with BlueZ (`bluetoothctl`)
-- Python 3.8+
+- Python 3.9+
 - Headphones paired and connected to the PC
+- Linux: BlueZ (`bluetoothctl`)
 - For the Qt app: PySide6 (`sudo dnf install python3-pyside6`, `sudo apt install python3-pyside6.qtwidgets`,
   or `pip install PySide6`)
 
 ## Install
+
+### Linux
 
 ```sh
 git clone https://github.com/andrewandneil/ugreen-headphone-control.git
@@ -33,8 +43,25 @@ ln -s "$PWD/ugreen_qt.py" ~/.local/bin/ugreen-qt
 cp ugreen-qt.desktop ~/.local/share/applications/   # app-menu launcher (optional)
 ```
 
+### Windows
+
+1. Install Python from [python.org](https://www.python.org/downloads/), then run `py -m pip install PySide6`.
+2. Pair the headphones in *Settings → Bluetooth & devices*.
+3. Download or clone this repository, open a terminal in its folder, and run:
+
+```bat
+py ugreen.py status
+pythonw ugreen_qt.py
+```
+
+`pythonw` starts the Qt app without a console window. To start it at login, put a shortcut to
+`pythonw.exe ugreen_qt.py --hidden` in your Startup folder (`Win+R`, then `shell:startup`).
+
+### Choosing the headphones
+
 The headphones are found automatically by looking for a paired device whose name starts with
-"UGREEN". To choose one yourself, use `--addr XX:XX:XX:XX:XX:XX` or set `UGREEN_ADDR`.
+"UGREEN". On Linux that uses `bluetoothctl`; on Windows it reads the list of paired devices from
+the registry. To choose one yourself, use `--addr XX:XX:XX:XX:XX:XX` or set `UGREEN_ADDR`.
 
 ## Command line
 

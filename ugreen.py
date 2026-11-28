@@ -67,7 +67,55 @@ def frame(cmd: int, data=0) -> bytes:
     return b"\xaa\xbb\xcc" + body + crc16_modbus(body).to_bytes(2, "little")
 
 
+BUSY_ERRNOS = {16, 10048}   # EBUSY on Linux, WSAEADDRINUSE on Windows
+
+WIN_BT_DEVICES = r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices"
+
+
 def find_addr() -> str:
+    """Bluetooth address of a paired UGREEN device."""
+    if sys.platform == "win32":
+        return _find_addr_windows()
+    return _find_addr_bluez()
+
+
+def _decode_win_name(raw) -> str:
+    if isinstance(raw, bytes):
+        return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    return str(raw)
+
+
+def _find_addr_windows() -> str:
+    """Read paired devices from the registry: one subkey per device, named by its
+    address (12 hex digits), with the device name in a binary "Name" value."""
+    import winreg
+    try:
+        devices = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WIN_BT_DEVICES)
+    except OSError as e:
+        raise UgreenError(f"Could not read paired Bluetooth devices from the registry: {e}\n"
+                          "Pass --addr or set UGREEN_ADDR.") from e
+    with devices:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(devices, i)
+            except OSError:
+                break
+            i += 1
+            if not re.fullmatch(r"[0-9a-fA-F]{12}", sub):
+                continue
+            try:
+                with winreg.OpenKey(devices, sub) as k:
+                    name = _decode_win_name(winreg.QueryValueEx(k, "Name")[0])
+            except OSError:
+                continue
+            if name.upper().startswith(NAME_PREFIX):
+                return ":".join(sub[j:j + 2] for j in range(0, 12, 2)).upper()
+    raise UgreenError("No paired UGREEN headphones found. Pair them in Windows Bluetooth "
+                      "settings first, or pass --addr / set UGREEN_ADDR.")
+
+
+def _find_addr_bluez() -> str:
     """Bluetooth address of a paired UGREEN device (a connected one if possible)."""
     found = []
     for which in ("Connected", "Paired"):
@@ -100,7 +148,7 @@ class Headphones:
             self.sock.connect((addr, CHANNEL))
         except OSError as e:
             self.sock.close()
-            if e.errno == 16:   # EBUSY
+            if e.errno in BUSY_ERRNOS or getattr(e, "winerror", None) in BUSY_ERRNOS:
                 raise UgreenError("Control channel is busy: another program (probably the UGREEN "
                                   "Qt app) is connected. Quit it from the tray first.") from e
             raise UgreenError(f"Could not open control channel to {addr}: {e}\n"

@@ -473,8 +473,17 @@ class Window(QWidget):
         QApplication.quit()
 
 
+ICON_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icon.png")
+
+
 def app_icon():
-    return QIcon.fromTheme("audio-headphones", QIcon.fromTheme("audio-headset"))
+    """Desktop theme's headphones icon, or the bundled one (Windows/macOS have no icon theme)."""
+    icon = QIcon.fromTheme("audio-headphones")
+    if icon.isNull():
+        icon = QIcon.fromTheme("audio-headset")
+    if icon.isNull():
+        icon = QIcon(ICON_FILE)
+    return icon
 
 
 def main():
