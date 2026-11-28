@@ -1,6 +1,6 @@
 # ugreen-headphone-control
 
-Control **UGREEN HiTune Max5c** headphones from Linux: noise cancelling, EQ, game mode,
+Control **UGREEN HiTune Max5c** headphones from Linux & Windows: noise cancelling, EQ, game mode,
 spatial sound, Hi-Res audio (LDAC), ANC-button actions, voice prompts and Dual Link. No phone app needed.
 
 Two programs:

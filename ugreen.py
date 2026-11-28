@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control UGREEN HiTune Max5c headphones from Linux over RFCOMM.
+"""Control UGREEN HiTune Max5c headphones from Linux & Windows over RFCOMM.
 
 Protocol reverse-engineered from Android HCI snoop logs of the UGREEN app:
   request:  aa bb cc <cmd> <len> <data...> <crc16 lo> <crc16 hi>
