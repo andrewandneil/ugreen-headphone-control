@@ -11,6 +11,10 @@ Two programs:
 The protocol was reverse-engineered from Bluetooth captures of the official UGREEN app.
 This project is not affiliated with or endorsed by UGREEN.
 
+<p align="center">
+  <img src="assets/qt-control-panel.png" alt="The Qt control panel: noise control, equaliser, features, ANC button actions, voice prompts and Dual Link devices" width="420">
+</p>
+
 ## Requirements
 
 - Linux with BlueZ (`bluetoothctl`)
