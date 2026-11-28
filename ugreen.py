@@ -29,6 +29,8 @@ CMD_DUALLINK = 0x06    # on:  01
 CMD_GAME = 0x08
 CMD_ANC = 0x09
 CMD_BUTTONS = 0x0A     # 8 bytes: single, double, ?, hold, 00 00 00 00
+CMD_HIRES = 0x0B       # Hi-Res audio (LDAC): 00 off / 01 on. NOT a query: 0b 00 turns it off.
+                       # Headset reconnects after a change; on forces Dual Link off.
 CMD_VOICE = 0x0C
 CMD_DEVICES = 0x0D
 CMD_PROMPT_VOLUME = 0x11
@@ -43,9 +45,9 @@ BUTTON_SLOTS = {"single": 0, "double": 1, "hold": 3}   # offsets inside the 0a p
 TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL}
 
 # Status reply (cmd 04) layout, all confirmed by changing the setting and diffing:
-#   0 battery %   3 ANC   4 EQ   5 dual link   6 game
+#   0 battery %   3 ANC   4 EQ   5 dual link   6 game   7 hi-res
 #   8..15 button payload   16 voice prompt   19 prompt volume   20 spatial
-ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME = 0, 3, 4, 5, 6
+ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME, ST_HIRES = 0, 3, 4, 5, 6, 7
 ST_BUTTONS, ST_VOICE, ST_PROMPT_VOLUME, ST_SPATIAL = 8, 16, 19, 20
 
 
@@ -179,6 +181,7 @@ class Headphones:
             "game": bool(s[ST_GAME]),
             "spatial": bool(s[ST_SPATIAL]),
             "duallink": bool(s[ST_DUALLINK]),
+            "hires": bool(s[ST_HIRES]),
             "voice": name_of(VOICE, s[ST_VOICE]),
             "prompt_volume": s[ST_PROMPT_VOLUME],
             "buttons": {slot: name_of(BUTTON_ACTIONS, b[i]) for slot, i in BUTTON_SLOTS.items()},
@@ -206,7 +209,15 @@ class Headphones:
         return out
 
     def duallink_on(self) -> None:
+        if self.status()["hires"]:
+            raise UgreenError("Hi-Res audio is on, and the headphones ignore Dual Link while it is. "
+                              "Turn Hi-Res off first (`ugreen hires off`).")
         self.request(CMD_DUALLINK, 1)
+
+    def set_hires(self, on: bool) -> None:
+        """Change Hi-Res audio. The headphones reconnect afterwards, so this closes the channel."""
+        self.request(CMD_HIRES, 1 if on else 0)
+        self.close()
 
     def duallink_off(self) -> str:
         """Turn Dual Link off by disconnecting the other device. Returns its name."""
@@ -229,6 +240,7 @@ def show_status(hp):
         ("game", "on" if st["game"] else "off"),
         ("spatial", "on" if st["spatial"] else "off"),
         ("dual link", "on" if st["duallink"] else "off"),
+        ("hi-res", "on (LDAC)" if st["hires"] else "off"),
         ("voice", st["voice"]),
         ("prompts", f"volume {st['prompt_volume']}/15"),
     ]
@@ -257,6 +269,8 @@ def main():
     sub.add_parser("voice", help="voice prompt language").add_argument("lang", choices=list(VOICE))
     v = sub.add_parser("prompt-volume", help="voice prompt volume 1-15")
     v.add_argument("level", type=int, choices=range(1, 16), metavar="1-15")
+    sub.add_parser("hires", help="Hi-Res audio/LDAC (on turns Dual Link off; headphones reconnect)") \
+       .add_argument("state", choices=["on", "off"])
     sub.add_parser("duallink", help="Dual Link on, or off (disconnects the other device)") \
        .add_argument("state", choices=["on", "off"])
     sub.add_parser("devices", help="devices connected via Dual Link")
@@ -287,6 +301,11 @@ def main():
                 state = "off" if hp.status()[a] else "on"
             hp.request(TOGGLES[a], 1 if state == "on" else 0)
             print(f"{a}: {state}")
+        elif a == "hires":
+            on = args.state == "on"
+            hp.set_hires(on)
+            print(f"hi-res: {args.state}" + (" (Dual Link turned off)" if on else "")
+                  + " - headphones are reconnecting")
         elif a == "duallink":
             if args.state == "on":
                 hp.duallink_on()

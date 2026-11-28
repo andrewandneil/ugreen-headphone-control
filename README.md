@@ -1,7 +1,7 @@
 # ugreen-headphone-control
 
 Control **UGREEN HiTune Max5c** headphones from Linux: noise cancelling, EQ, game mode,
-spatial sound, ANC-button actions, voice prompts and Dual Link. No phone app needed.
+spatial sound, Hi-Res audio (LDAC), ANC-button actions, voice prompts and Dual Link. No phone app needed.
 
 Two programs:
 
@@ -42,6 +42,7 @@ ugreen eq classic|jazz|electronic|popular|classical|rock|bass|treble
 ugreen game [on|off]                            # no argument: toggle
 ugreen spatial [on|off]
 ugreen duallink on|off                          # off disconnects the other device
+ugreen hires on|off                             # Hi-Res audio / LDAC (turns Dual Link off)
 ugreen button single|double|hold none|anc|game|spatial
 ugreen voice english|chinese|tones
 ugreen prompt-volume 1-15
@@ -59,6 +60,7 @@ eq:         classic
 game:       off
 spatial:    off
 dual link:  on
+hi-res:     off
 voice:      english
 prompts:    volume 9/15
 btn single: anc
@@ -88,6 +90,10 @@ before using the CLI. The CLI tells you if the channel is busy.
   turning Dual Link off makes the headphones drop *both* devices, which then reconnect.
   This happens with the official app too, so it's a firmware issue. The iPhone app uses
   Bluetooth Low Energy and isn't affected.
+- **Hi-Res audio and Dual Link are mutually exclusive.** Turning Hi-Res on switches Dual Link
+  off (the other device is dropped), and the headphones ignore Dual Link on while Hi-Res is
+  on. Changing Hi-Res makes the headphones reconnect. With PipeWire and `libldac` installed,
+  the PC then uses LDAC at 96 kHz automatically.
 - Turning Dual Link off works by disconnecting the other device, the same way the official
   app does it, so it needs a second device to be connected.
 - Only the HiTune Max5c has been tested. Other UGREEN models built on the same Jieli chipset
@@ -115,6 +121,7 @@ a setting changes.
 | `08` | game mode | `00` / `01` |
 | `09` | noise control | `a0` off, `a1` ultra, `b1` general, `c1` gentle, `a2` ambient |
 | `0a` | ANC button actions | 8 bytes: `<single> <double> 00 <hold> 00 00 00 00`. Actions: `00` none, `08` ANC on/off/ambient, `07` game mode, `0b` spatial audio |
+| `0b` | Hi-Res audio (LDAC) | `00` off / `01` on. Not a query: `0b 00` turns it off. The headphones reconnect after a change. |
 | `0c` | voice prompts | `00` English, `01` Chinese, `02` tones only |
 | `0d` | connected devices | `00` (query). One reply per device: `<total> <index> <name…> <address>`. The requester is always index 1. |
 | `0f` | connection state | `00` (query). Reply is `01 02` with Dual Link off, `01 02 02 02` with it on (not fully decoded). |
@@ -132,6 +139,7 @@ Status reply (`04`) layout:
 | 4 | EQ preset |
 | 5 | Dual Link on/off |
 | 6 | game mode |
+| 7 | Hi-Res audio |
 | 8–15 | ANC button actions (`0a` data) |
 | 16 | voice prompts |
 | 19 | prompt volume |

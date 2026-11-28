@@ -36,6 +36,7 @@ class Worker(QObject):
     status = Signal(dict)
     devices = Signal(list)
     failed = Signal(str)
+    reconnecting = Signal()
 
     def __init__(self, addr):
         super().__init__()
@@ -99,6 +100,16 @@ class Worker(QObject):
             self._drop(e)
 
     @Slot(bool)
+    def set_hires(self, on):
+        try:
+            self._ensure().set_hires(on)   # closes the channel; headphones reconnect
+        except ug.UgreenError as e:
+            self._drop(e)
+            return
+        self.hp = None
+        self.reconnecting.emit()
+
+    @Slot(bool)
     def set_duallink(self, on):
         try:
             hp = self._ensure()
@@ -132,6 +143,7 @@ class Window(QWidget):
     want_send = Signal(int, bytes)
     want_button = Signal(str, str)
     want_duallink = Signal(bool)
+    want_hires = Signal(bool)
 
     def __init__(self, addr):
         super().__init__()
@@ -191,6 +203,10 @@ class Window(QWidget):
             self.toggles[key] = c
             self.controls.append(c)
             col.addWidget(c)
+        self.hires = QCheckBox("Hi-Res audio (LDAC)")
+        self.hires.clicked.connect(self.on_hires)
+        self.controls.append(self.hires)
+        col.addWidget(self.hires)
         col.addStretch()
         mid.addWidget(box)
 
@@ -261,6 +277,8 @@ class Window(QWidget):
         self.want_send.connect(self.worker.send)
         self.want_button.connect(self.worker.set_button)
         self.want_duallink.connect(self.worker.set_duallink)
+        self.want_hires.connect(self.worker.set_hires)
+        self.worker.reconnecting.connect(self.on_reconnecting)
         self.worker.status.connect(self.on_status)
         self.worker.devices.connect(self.on_devices)
         self.worker.failed.connect(self.on_failed)
@@ -347,6 +365,27 @@ class Window(QWidget):
         if self.last.get("prompt_volume") != v:
             self.send(ug.CMD_PROMPT_VOLUME, v)
 
+    def on_hires(self, checked):
+        if checked:
+            others = [name for i, name, _ in self.devs if i != 1]
+            msg = ("Hi-Res audio can't be used together with Dual Link, so turning it on also "
+                   "turns Dual Link off")
+            msg += f" and disconnects {others[0]}." if others else "."
+            msg += "\n\nThe headphones will reconnect to this PC, using LDAC."
+        else:
+            msg = "The headphones will reconnect to this PC using a standard codec (AAC)."
+        if QMessageBox.question(self, "Hi-Res audio", msg + "\n\nContinue?") != QMessageBox.Yes:
+            self.hires.setChecked(not checked)
+            return
+        self.want_hires.emit(checked)
+
+    @Slot()
+    def on_reconnecting(self):
+        self.connected = False
+        self.set_controls_enabled(False)
+        self.state_label.setText("Headphones reconnecting…")
+        QTimer.singleShot(6000, self.want_refresh.emit)
+
     def on_duallink(self, checked):
         if not checked:
             others = [name for i, name, _ in self.devs if i != 1]
@@ -384,6 +423,9 @@ class Window(QWidget):
         for key, c in self.toggles.items():
             c.setChecked(st[key])
         self.duallink.setChecked(st["duallink"])
+        self.hires.setChecked(st["hires"])
+        self.duallink.setEnabled(not st["hires"])
+        self.duallink.setToolTip("Turn Hi-Res audio off to use Dual Link" if st["hires"] else "")
         for slot, cb in self.button_combos.items():
             self._select(cb, st["buttons"][slot])
         self._select(self.voice, st["voice"])
