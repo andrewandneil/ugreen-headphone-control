@@ -11,9 +11,16 @@ Two programs:
 The protocol was reverse-engineered from Bluetooth captures of the official UGREEN app.
 This project is not affiliated with or endorsed by UGREEN.
 
-<p align="center">
-  <img src="assets/qt-control-panel.png" alt="The Qt control panel: noise control, equaliser, features, ANC button actions, voice prompts and Dual Link devices" width="420">
-</p>
+<table align="center">
+  <tr>
+    <td align="center"><img src="assets/qt-control-panel-linux.png" alt="The Qt control panel on Linux (KDE Plasma): noise control, equaliser, features, ANC button actions, voice prompts and Dual Link devices" width="420"></td>
+    <td align="center"><img src="assets/qt-control-panel-windows.png" alt="The same Qt control panel on Windows 11" width="330"></td>
+  </tr>
+  <tr>
+    <td align="center">Linux (KDE Plasma)</td>
+    <td align="center">Windows 11</td>
+  </tr>
+</table>
 
 ## Platforms
 
