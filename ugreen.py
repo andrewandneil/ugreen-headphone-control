@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Control UGREEN HiTune Max5c headphones from Linux over RFCOMM.
+
+Protocol reverse-engineered from Android HCI snoop logs of the UGREEN app:
+  request:  aa bb cc <cmd> <len> <data...> <crc16 lo> <crc16 hi>
+            crc = CRC-16/MODBUS over <cmd> <len> <data...>
+  reply:    dd ee ff <cmd> 01 <len> <data...> <crc16, 2 bytes>
+The headphones also push reply-format frames to every connected device
+whenever a setting changes.
+"""
+import argparse
+import os
+import select
+import re
+import socket
+import subprocess
+import sys
+import time
+
+NAME_PREFIX = "UGREEN"
+CHANNEL = 1
+
+CMD_INFO = 0x01
+CMD_STATUS = 0x04
+CMD_EQ = 0x05
+CMD_DUALLINK = 0x06    # on:  01
+                       # off: 00 <index> <addr rev>  -- index/addr of the OTHER device (from cmd 0d),
+                       #      which gets disconnected. A bare 00 makes the headset drop every link.
+CMD_GAME = 0x08
+CMD_ANC = 0x09
+CMD_BUTTONS = 0x0A     # 8 bytes: single, double, ?, hold, 00 00 00 00
+CMD_VOICE = 0x0C
+CMD_DEVICES = 0x0D
+CMD_PROMPT_VOLUME = 0x11
+CMD_SPATIAL = 0x12
+
+ANC = {"off": 0xA0, "ultra": 0xA1, "general": 0xB1, "gentle": 0xC1, "ambient": 0xA2}
+EQ = {"classic": 0x00, "jazz": 0x01, "electronic": 0x02, "popular": 0x03,
+      "classical": 0x04, "rock": 0x05, "bass": 0x06, "treble": 0x07}
+VOICE = {"english": 0x00, "chinese": 0x01, "tones": 0x02}   # tones = beeps instead of spoken prompts
+BUTTON_ACTIONS = {"none": 0x00, "anc": 0x08, "game": 0x07, "spatial": 0x0B}
+BUTTON_SLOTS = {"single": 0, "double": 1, "hold": 3}   # offsets inside the 0a payload
+TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL}
+
+# Status reply (cmd 04) layout, all confirmed by changing the setting and diffing:
+#   0 battery %   3 ANC   4 EQ   5 dual link   6 game
+#   8..15 button payload   16 voice prompt   19 prompt volume   20 spatial
+ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME = 0, 3, 4, 5, 6
+ST_BUTTONS, ST_VOICE, ST_PROMPT_VOLUME, ST_SPATIAL = 8, 16, 19, 20
+
+
+def crc16_modbus(data: bytes) -> int:
+    c = 0xFFFF
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+    return c
+
+
+def frame(cmd: int, data=0) -> bytes:
+    if isinstance(data, int):
+        data = bytes([data])
+    body = bytes([cmd, len(data)]) + bytes(data)
+    return b"\xaa\xbb\xcc" + body + crc16_modbus(body).to_bytes(2, "little")
+
+
+def find_addr() -> str:
+    """Bluetooth address of a paired UGREEN device (a connected one if possible)."""
+    found = []
+    for which in ("Connected", "Paired"):
+        try:
+            out = subprocess.run(["bluetoothctl", "devices", which], capture_output=True,
+                                 text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise UgreenError(f"Could not run bluetoothctl: {e}") from e
+        found = re.findall(rf"^Device ([0-9A-F:]{{17}}) {NAME_PREFIX}", out, re.M | re.I)
+        if found:
+            return found[0]
+    raise UgreenError("No paired UGREEN headphones found. Pair them first, "
+                      "or pass --addr / set UGREEN_ADDR.")
+
+
+def name_of(table, value):
+    return next((k for k, v in table.items() if v == value), f"0x{value:02x}")
+
+
+class UgreenError(Exception):
+    pass
+
+
+class Headphones:
+    def __init__(self, addr: str = None, timeout: float = 3.0):
+        addr = addr or find_addr()
+        self.sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        self.sock.settimeout(timeout)
+        try:
+            self.sock.connect((addr, CHANNEL))
+        except OSError as e:
+            self.sock.close()
+            if e.errno == 16:   # EBUSY
+                raise UgreenError("Control channel is busy: another program (probably the UGREEN "
+                                  "Qt app) is connected. Quit it from the tray first.") from e
+            raise UgreenError(f"Could not open control channel to {addr}: {e}\n"
+                              "Are the headphones connected to this PC?") from e
+        self.buf = b""
+        self.timeout = timeout
+        self.pushed = []   # frames received that weren't the reply we were waiting for
+
+    def close(self):
+        self.sock.close()
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def _frames(self):
+        """Yield (cmd, data) for every complete reply frame in the buffer."""
+        while True:
+            i = self.buf.find(b"\xdd\xee\xff")
+            if i < 0:
+                self.buf = self.buf[-2:]
+                return
+            self.buf = self.buf[i:]
+            if len(self.buf) < 6:
+                return
+            total = 6 + self.buf[5] + 2
+            if len(self.buf) < total:
+                return
+            cmd, data = self.buf[3], self.buf[6:total - 2]
+            self.buf = self.buf[total:]
+            yield cmd, data
+
+    def _recv(self, wait: float) -> bool:
+        r, _, _ = select.select([self.sock], [], [], max(0.0, wait))
+        if not r:
+            return False
+        try:
+            chunk = self.sock.recv(1024)
+        except OSError as e:
+            raise UgreenError(f"Connection lost: {e}") from e
+        if not chunk:
+            raise UgreenError("Connection closed by headphones")
+        self.buf += chunk
+        return True
+
+    def request(self, cmd: int, data=0) -> bytes:
+        try:
+            self.sock.sendall(frame(cmd, data))
+        except OSError as e:
+            raise UgreenError(f"Connection lost: {e}") from e
+        return self.read_reply(cmd)
+
+    def read_reply(self, cmd: int) -> bytes:
+        deadline = time.monotonic() + self.timeout
+        while True:
+            for c, data in self._frames():
+                if c == cmd:
+                    return data
+                self.pushed.append((c, data))
+            if time.monotonic() >= deadline:
+                raise UgreenError(f"No reply to command 0x{cmd:02x}")
+            self._recv(deadline - time.monotonic())
+
+    def poll(self) -> list:
+        """Non-blocking: return [(cmd, data)] pushed by the headphones since last call."""
+        while self._recv(0):
+            pass
+        self.pushed.extend(self._frames())
+        out, self.pushed = self.pushed, []
+        return out
+
+    def status(self) -> dict:
+        s = self.request(CMD_STATUS)
+        b = s[ST_BUTTONS:ST_BUTTONS + 8]
+        return {
+            "battery": s[ST_BATTERY],
+            "anc": name_of(ANC, s[ST_ANC]),
+            "eq": name_of(EQ, s[ST_EQ]),
+            "game": bool(s[ST_GAME]),
+            "spatial": bool(s[ST_SPATIAL]),
+            "duallink": bool(s[ST_DUALLINK]),
+            "voice": name_of(VOICE, s[ST_VOICE]),
+            "prompt_volume": s[ST_PROMPT_VOLUME],
+            "buttons": {slot: name_of(BUTTON_ACTIONS, b[i]) for slot, i in BUTTON_SLOTS.items()},
+            "buttons_raw": bytes(b),
+            "raw": s,
+        }
+
+    def set_button(self, slot: str, action: str, current: bytes = None) -> None:
+        payload = bytearray(current if current is not None else self.status()["buttons_raw"])
+        payload[BUTTON_SLOTS[slot]] = BUTTON_ACTIONS[action]
+        self.request(CMD_BUTTONS, bytes(payload))
+
+    def devices(self) -> list:
+        """[(index, name, address)] for each connected device; index 1 is always us."""
+        self.poll()   # discard stale pushed frames so they don't mix with the reply
+        d = self.request(CMD_DEVICES)
+        entries = {d[1]: d}
+        while len(entries) < d[0]:
+            e = self.read_reply(CMD_DEVICES)
+            entries[e[1]] = e
+        out = []
+        for i, e in sorted(entries.items()):
+            mac = ":".join(f"{x:02X}" for x in reversed(e[-6:]))
+            out.append((i, e[2:-6].decode("utf-8", "replace"), mac))
+        return out
+
+    def duallink_on(self) -> None:
+        self.request(CMD_DUALLINK, 1)
+
+    def duallink_off(self) -> str:
+        """Turn Dual Link off by disconnecting the other device. Returns its name."""
+        others = [d for d in self.devices() if d[0] != 1]
+        if not others:
+            raise UgreenError("Only one device is connected; turning Dual Link off "
+                              "without a second device isn't supported yet.")
+        idx, name, mac = others[0]
+        addr = bytes(reversed(bytes.fromhex(mac.replace(":", ""))))
+        self.request(CMD_DUALLINK, bytes([0x00, idx]) + addr)
+        return name
+
+
+def show_status(hp):
+    st = hp.status()
+    rows = [
+        ("battery", f"{st['battery']}%"),
+        ("anc", st["anc"]),
+        ("eq", st["eq"]),
+        ("game", "on" if st["game"] else "off"),
+        ("spatial", "on" if st["spatial"] else "off"),
+        ("dual link", "on" if st["duallink"] else "off"),
+        ("voice", st["voice"]),
+        ("prompts", f"volume {st['prompt_volume']}/15"),
+    ]
+    rows += [(f"btn {slot}", act) for slot, act in st["buttons"].items()]
+    for k, v in rows:
+        print(f"{k + ':':<12}{v}")
+    if os.environ.get("UGREEN_DEBUG"):
+        print(f"raw status: {st['raw'].hex(' ')}")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ugreen", description="Control UGREEN HiTune Max5c headphones")
+    p.add_argument("--addr", default=os.environ.get("UGREEN_ADDR"),
+                   help="Bluetooth address (default: auto-detect a paired UGREEN device)")
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="show all settings")
+    sub.add_parser("battery", help="battery percentage")
+    sub.add_parser("anc", help="set noise control mode").add_argument("mode", choices=list(ANC))
+    sub.add_parser("eq", help="set EQ preset").add_argument("preset", choices=list(EQ))
+    for name in ("game", "spatial"):
+        sub.add_parser(name, help=f"turn {name} on or off (no argument: toggle)") \
+           .add_argument("state", nargs="?", choices=["on", "off"])
+    b = sub.add_parser("button", help="set ANC button action, e.g. 'button double game'")
+    b.add_argument("slot", choices=list(BUTTON_SLOTS))
+    b.add_argument("what", choices=list(BUTTON_ACTIONS))
+    sub.add_parser("voice", help="voice prompt language").add_argument("lang", choices=list(VOICE))
+    v = sub.add_parser("prompt-volume", help="voice prompt volume 1-15")
+    v.add_argument("level", type=int, choices=range(1, 16), metavar="1-15")
+    sub.add_parser("duallink", help="Dual Link on, or off (disconnects the other device)") \
+       .add_argument("state", choices=["on", "off"])
+    sub.add_parser("devices", help="devices connected via Dual Link")
+    r = sub.add_parser("raw", help="send a raw command, e.g. 'raw 04 00' or 'raw 0a 08000007...'")
+    r.add_argument("cmd")
+    r.add_argument("data", nargs="?", default="00", help="hex bytes")
+    args = p.parse_args()
+
+    try:
+        hp = Headphones(args.addr)
+    except UgreenError as e:
+        sys.exit(str(e))
+    try:
+        a = args.action
+        if a == "status":
+            show_status(hp)
+        elif a == "battery":
+            print(f"{hp.status()['battery']}%")
+        elif a == "anc":
+            hp.request(CMD_ANC, ANC[args.mode])
+            print(f"anc: {args.mode}")
+        elif a == "eq":
+            hp.request(CMD_EQ, EQ[args.preset])
+            print(f"eq: {args.preset}")
+        elif a in TOGGLES:
+            state = args.state
+            if state is None:
+                state = "off" if hp.status()[a] else "on"
+            hp.request(TOGGLES[a], 1 if state == "on" else 0)
+            print(f"{a}: {state}")
+        elif a == "duallink":
+            if args.state == "on":
+                hp.duallink_on()
+                print("dual link: on")
+            else:
+                print(f"dual link: off (disconnected {hp.duallink_off()})")
+        elif a == "button":
+            hp.set_button(args.slot, args.what)
+            print(f"button {args.slot}: {args.what}")
+        elif a == "voice":
+            hp.request(CMD_VOICE, VOICE[args.lang])
+            print(f"voice: {args.lang}")
+        elif a == "prompt-volume":
+            hp.request(CMD_PROMPT_VOLUME, args.level)
+            print(f"prompt volume: {args.level}")
+        elif a == "devices":
+            for i, name, mac in hp.devices():
+                print(f"{i}. {name}  {mac}")
+        elif a == "raw":
+            print(hp.request(int(args.cmd, 16), bytes.fromhex(args.data)).hex(" "))
+    except UgreenError as e:
+        sys.exit(str(e))
+    finally:
+        hp.close()
+
+
+if __name__ == "__main__":
+    main()

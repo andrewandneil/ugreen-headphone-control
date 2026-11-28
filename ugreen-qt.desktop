@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=UGREEN Headphones
+GenericName=Headphone Control
+Comment=Noise control, EQ and settings for UGREEN HiTune headphones
+Exec=ugreen-qt
+Icon=audio-headphones
+Categories=AudioVideo;Audio;
+Keywords=ugreen;headphones;anc;bluetooth;
+StartupWMClass=ugreen-qt
