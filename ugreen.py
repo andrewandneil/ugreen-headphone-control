@@ -124,7 +124,8 @@ def _find_addr_bluez() -> str:
                                  text=True, timeout=5).stdout
         except (OSError, subprocess.TimeoutExpired) as e:
             raise UgreenError(f"Could not run bluetoothctl: {e}") from e
-        found = re.findall(rf"^Device ([0-9A-F:]{{17}}) {NAME_PREFIX}", out, re.M | re.I)
+        out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)   # newer bluetoothctl colours some lines
+        found = re.findall(rf"^\s*Device ([0-9A-F:]{{17}}) {NAME_PREFIX}", out, re.M | re.I)
         if found:
             return found[0]
     raise UgreenError("No paired UGREEN headphones found. Pair them first, "
