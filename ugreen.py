@@ -5,6 +5,7 @@ Protocol reverse-engineered from Android HCI snoop logs of the UGREEN app:
   request:  aa bb cc <cmd> <len> <data...> <crc16 lo> <crc16 hi>
             crc = CRC-16/MODBUS over <cmd> <len> <data...>
   reply:    dd ee ff <cmd> 01 <len> <data...> <crc16, 2 bytes>
+  notice:   85 86 87 <3 bytes>   (e.g. 02 0b <state> after an audio sharing change)
 The headphones also push reply-format frames to every connected device
 whenever a setting changes.
 """
@@ -19,6 +20,9 @@ import time
 
 NAME_PREFIX = "UGREEN"
 CHANNEL = 1
+REPLY_HEADER = b"\xdd\xee\xff"
+NOTICE_HEADER = b"\x85\x86\x87"   # short notification frames: header + 3 bytes
+NOTICE = 0x85                       # pseudo command number for notices in poll()/read_reply()
 
 CMD_INFO = 0x01
 CMD_STATUS = 0x04
@@ -37,6 +41,7 @@ CMD_PROMPT_VOLUME = 0x11
 CMD_SPATIAL = 0x12
 CMD_VOL_UP_HOLD = 0x14   # Vol+ press-and-hold action (VOL_ACTIONS; Studio Pro)
 CMD_VOL_DOWN_HOLD = 0x15 # Vol- press-and-hold action
+CMD_SHARING = 0x16      # audio sharing 00/01 (Studio Pro); answered by a notice, not a reply
 CMD_WIND = 0x17         # wind noise reduction 00/01 (Studio Pro; not on the Max5c)
 
 ANC = {"off": 0xA0, "ultra": 0xA1, "general": 0xB1, "gentle": 0xC1, "ambient": 0xA2}
@@ -53,11 +58,11 @@ TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL, "wind": CMD_WIND}
 #   0 battery %   3 ANC   4 EQ   5 dual link   6 game   7 hi-res
 #   8..15 button payload   16 voice prompt   19 prompt volume   20 spatial
 # Only in the longer 30-byte reply (e.g. Studio Pro):
-#   22 Vol+ hold action   23 Vol- hold action   25 wind noise reduction
+#   22 Vol+ hold action   23 Vol- hold action   24 audio sharing   25 wind noise reduction
 ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME, ST_HIRES = 0, 3, 4, 5, 6, 7
 ST_BUTTONS, ST_VOICE, ST_PROMPT_VOLUME, ST_SPATIAL = 8, 16, 19, 20
 ST_VOL_HOLD = {"up": 22, "down": 23}
-ST_WIND = 25
+ST_SHARING, ST_WIND = 24, 25
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -204,15 +209,20 @@ class Headphones:
         return self.sock.fileno()
 
     def _frames(self):
-        """Yield (cmd, data) for every complete reply frame in the buffer."""
+        """Yield (cmd, data) for every complete frame in the buffer. Notices are
+        yielded as (NOTICE, <3 bytes>)."""
         while True:
-            i = self.buf.find(b"\xdd\xee\xff")
-            if i < 0:
+            found = [i for i in (self.buf.find(REPLY_HEADER), self.buf.find(NOTICE_HEADER)) if i >= 0]
+            if not found:
                 self.buf = self.buf[-2:]
                 return
-            self.buf = self.buf[i:]
+            self.buf = self.buf[min(found):]
             if len(self.buf) < 6:
                 return
+            if self.buf.startswith(NOTICE_HEADER):
+                data, self.buf = self.buf[3:6], self.buf[6:]
+                yield NOTICE, data
+                continue
             total = 6 + self.buf[5] + 2
             if len(self.buf) < total:
                 return
@@ -269,6 +279,7 @@ class Headphones:
             "game": bool(s[ST_GAME]),
             "spatial": bool(s[ST_SPATIAL]),
             "wind": bool(s[ST_WIND]) if len(s) > ST_WIND else None,   # None: not supported
+            "sharing": bool(s[ST_SHARING]) if len(s) > ST_SHARING else None,
             "duallink": bool(s[ST_DUALLINK]),
             "hires": bool(s[ST_HIRES]),
             "voice": name_of(VOICE, s[ST_VOICE]),
@@ -311,6 +322,18 @@ class Headphones:
         self.request(CMD_HIRES, 1 if on else 0)
         self.close()
 
+    def set_sharing(self, on: bool) -> None:
+        """Audio sharing (two Studio Pro headphones playing from one phone). The headphones
+        answer with a notice instead of a reply, and send nothing if already in that state."""
+        try:
+            self.sock.sendall(frame(CMD_SHARING, 1 if on else 0))
+        except OSError as e:
+            raise UgreenError(f"Connection lost: {e}") from e
+        try:
+            self.read_reply(NOTICE)
+        except UgreenError:
+            pass   # no notice: it was already on/off
+
     def duallink_off(self) -> str:
         """Turn Dual Link off by disconnecting the other device. Returns its name."""
         others = [d for d in self.devices() if d[0] != 1]
@@ -335,6 +358,8 @@ def show_status(hp):
     ]
     if st["wind"] is not None:
         rows.append(("wind", "on" if st["wind"] else "off"))
+    if st["sharing"] is not None:
+        rows.append(("sharing", "on" if st["sharing"] else "off"))
     rows += [
         ("dual link", "on" if st["duallink"] else "off"),
         ("hi-res", "on (LDAC)" if st["hires"] else "off"),
@@ -366,6 +391,9 @@ def main():
     b = sub.add_parser("button", help="set ANC button action, e.g. 'button double game'")
     b.add_argument("slot", choices=list(BUTTON_SLOTS))
     b.add_argument("what", choices=list(BUTTON_ACTIONS))
+    sub.add_parser("share", help="audio sharing with a second pair of Studio Pro headphones "
+                                 "(on turns Dual Link off; no argument: toggle)") \
+       .add_argument("state", nargs="?", choices=["on", "off"])
     vh = sub.add_parser("vol-hold", help="Vol+/Vol- press-and-hold action (Studio Pro)")
     vh.add_argument("button", choices=list(VOL_BUTTONS))
     vh.add_argument("what", choices=list(VOL_ACTIONS))
@@ -422,6 +450,14 @@ def main():
         elif a == "button":
             hp.set_button(args.slot, args.what)
             print(f"button {args.slot}: {args.what}")
+        elif a == "share":
+            current = hp.status()["sharing"]
+            if current is None:
+                sys.exit(f"{hp.name} doesn't have audio sharing.")
+            on = (not current) if args.state is None else args.state == "on"
+            hp.set_sharing(on)
+            print(f"audio sharing: {'on' if on else 'off'}"
+                  + (" - pair the second headphones now (Dual Link is off)" if on else ""))
         elif a == "vol-hold":
             if hp.status()["vol_hold"] is None:
                 sys.exit(f"{hp.name} doesn't have configurable volume buttons.")

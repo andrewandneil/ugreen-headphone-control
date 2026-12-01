@@ -1,8 +1,8 @@
 # ugreen-headphone-control
 
 Control **UGREEN HiTune Max5c** and **UGREEN Studio Pro** headphones from Linux & Windows: noise
-cancelling, EQ, game mode, spatial sound, wind noise reduction, Hi-Res audio (LDAC), ANC- and
-volume-button actions, voice prompts and Dual Link. No phone app needed.
+cancelling, EQ, game mode, spatial sound, wind noise reduction, Hi-Res audio (LDAC), audio sharing,
+ANC- and volume-button actions, voice prompts and Dual Link. No phone app needed.
 
 Two programs:
 
@@ -81,6 +81,7 @@ ugreen eq classic|jazz|electronic|popular|classical|rock|bass|treble
 ugreen game [on|off]                            # no argument: toggle
 ugreen spatial [on|off]
 ugreen wind [on|off]                            # wind noise reduction (Studio Pro)
+ugreen share [on|off]                           # audio sharing with a second Studio Pro
 ugreen duallink on|off                          # off disconnects the other device
 ugreen hires on|off                             # Hi-Res audio / LDAC (turns Dual Link off)
 ugreen button single|double|hold none|anc|game|spatial
@@ -118,7 +119,8 @@ ugreen-qt --hidden   # start in the system tray (e.g. for autostart)
 ```
 
 The window title shows the model name the headphones report over Bluetooth. Controls a model
-doesn't have, such as wind noise reduction and the volume-button actions on the Max5c, are hidden.
+doesn't have, such as the Studio Pro's wind noise reduction, audio sharing and volume-button
+actions on the Max5c, are hidden.
 
 The app shows every setting and updates straight away when you change something with the
 headphone buttons or the phone app. The tray icon shows battery and ANC mode on hover. Its
@@ -139,10 +141,13 @@ before using the CLI. The CLI tells you if the channel is busy.
   off (the other device is dropped), and the headphones ignore Dual Link on while Hi-Res is
   on. Changing Hi-Res makes the headphones reconnect. With PipeWire and `libldac` installed,
   the PC then uses LDAC at 96 kHz automatically.
+- **Audio sharing** lets a second pair of Studio Pro headphones play the same audio. Turning it
+  on from the phone app made the headphones drop their other connections, and Dual Link was off
+  afterwards.
 - Turning Dual Link off works by disconnecting the other device, the same way the official
   app does it, so it needs a second device to be connected.
 - Tested with the HiTune Max5c and the Studio Pro, which use the same protocol. The Studio Pro
-  adds wind noise reduction and press-and-hold actions for the volume buttons. Other UGREEN models built on the same Jieli chipset may work too,
+  adds wind noise reduction, audio sharing and press-and-hold actions for the volume buttons. Other UGREEN models built on the same Jieli chipset may work too,
   but the command values could differ.
 - The model name comes from the Bluetooth device name. Both models report the same Bluetooth
   device ID (Jieli `05D6:000A`), so that can't tell them apart. The Studio Pro controls are shown
@@ -156,10 +161,12 @@ Commands go over RFCOMM channel 1 (the headphones' Serial Port profile).
 request:  aa bb cc <cmd> <len> <data…> <crc lo> <crc hi>
           crc = CRC-16/MODBUS (poly 0xA001, init 0xFFFF) over <cmd> <len> <data…>
 reply:    dd ee ff <cmd> 01 <len> <data…> <2-byte checksum>
+notice:   85 86 87 <3 bytes>
 ```
 
 The headphones send replies to *every* connected device, and also push them unprompted when
-a setting changes.
+a setting changes. A few changes are announced with a short *notice* frame instead. So far
+only audio sharing does this: `85 86 87 02 0b <state>`.
 
 | Cmd | Purpose | Data |
 |-----|---------|------|
@@ -178,6 +185,7 @@ a setting changes.
 | `12` | spatial sound | `00` / `01` |
 | `14` | Vol+ press-and-hold action | `00` none, `04` next track, `05` previous track (Studio Pro) |
 | `15` | Vol− press-and-hold action | same values as `14` (Studio Pro) |
+| `16` | audio sharing | `00` / `01` (Studio Pro). No reply: answered with the notice `85 86 87 02 0b <state>`, and nothing at all if the state doesn't change. |
 | `17` | wind noise reduction | `00` / `01` (Studio Pro) |
 
 Addresses are sent as 6 bytes in reverse order. For example, `AA:BB:CC:DD:EE:FF` is sent as `ff ee dd cc bb aa`.
@@ -198,6 +206,7 @@ Status reply (`04`) layout. The Max5c sends 22 bytes, the Studio Pro 30:
 | 20 | spatial sound |
 | 22 | Vol+ hold action (30-byte reply only) |
 | 23 | Vol− hold action (30-byte reply only) |
+| 24 | audio sharing (30-byte reply only) |
 | 25 | wind noise reduction (30-byte reply only) |
 
 ## How it was reverse-engineered

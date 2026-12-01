@@ -113,6 +113,16 @@ class Worker(QObject):
         self.reconnecting.emit()
 
     @Slot(bool)
+    def set_sharing(self, on):
+        try:
+            hp = self._ensure()
+            hp.set_sharing(on)
+            self._emit_status(hp)
+            self.devices.emit(hp.devices())
+        except ug.UgreenError as e:
+            self._drop(e)
+
+    @Slot(bool)
     def set_duallink(self, on):
         try:
             hp = self._ensure()
@@ -147,6 +157,7 @@ class Window(QWidget):
     want_button = Signal(str, str)
     want_duallink = Signal(bool)
     want_hires = Signal(bool)
+    want_sharing = Signal(bool)
 
     def __init__(self, addr):
         super().__init__()
@@ -214,6 +225,12 @@ class Window(QWidget):
         self.hires.clicked.connect(self.on_hires)
         self.controls.append(self.hires)
         col.addWidget(self.hires)
+        self.sharing = QCheckBox("Audio sharing")
+        self.sharing.setToolTip("Play the same audio on a second pair of Studio Pro headphones")
+        self.sharing.clicked.connect(self.on_sharing)
+        self.sharing.setVisible(False)   # until we know the model supports it
+        self.controls.append(self.sharing)
+        col.addWidget(self.sharing)
         col.addStretch()
         mid.addWidget(box)
 
@@ -305,6 +322,7 @@ class Window(QWidget):
         self.want_button.connect(self.worker.set_button)
         self.want_duallink.connect(self.worker.set_duallink)
         self.want_hires.connect(self.worker.set_hires)
+        self.want_sharing.connect(self.worker.set_sharing)
         self.worker.reconnecting.connect(self.on_reconnecting)
         self.worker.status.connect(self.on_status)
         self.worker.devices.connect(self.on_devices)
@@ -419,6 +437,18 @@ class Window(QWidget):
             return
         self.want_hires.emit(checked)
 
+    def on_sharing(self, checked):
+        if checked:
+            others = [name for i, name, _ in self.devs if i != 1]
+            msg = ("Audio sharing lets a second pair of Studio Pro headphones play the same "
+                   "audio. Turning it on also turns Dual Link off")
+            msg += f" and disconnects {others[0]}." if others else "."
+            msg += "\n\nAfter turning it on, put the second headphones into pairing mode."
+            if QMessageBox.question(self, "Audio sharing", msg + "\n\nContinue?") != QMessageBox.Yes:
+                self.sharing.setChecked(False)
+                return
+        self.want_sharing.emit(checked)
+
     @Slot()
     def on_reconnecting(self):
         self.connected = False
@@ -469,6 +499,8 @@ class Window(QWidget):
             c.setChecked(bool(st[key]))
         self.duallink.setChecked(st["duallink"])
         self.hires.setChecked(st["hires"])
+        self.sharing.setVisible(st["sharing"] is not None)
+        self.sharing.setChecked(bool(st["sharing"]))
         self.duallink.setEnabled(not st["hires"])
         self.duallink.setToolTip("Turn Hi-Res audio off to use Dual Link" if st["hires"] else "")
         for slot, cb in self.button_combos.items():
