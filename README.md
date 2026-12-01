@@ -1,8 +1,8 @@
 # ugreen-headphone-control
 
 Control **UGREEN HiTune Max5c** and **UGREEN Studio Pro** headphones from Linux & Windows: noise
-cancelling, EQ, game mode, spatial sound, wind noise reduction, Hi-Res audio (LDAC), ANC-button actions,
-voice prompts and Dual Link. No phone app needed.
+cancelling, EQ, game mode, spatial sound, wind noise reduction, Hi-Res audio (LDAC), ANC- and
+volume-button actions, voice prompts and Dual Link. No phone app needed.
 
 Two programs:
 
@@ -84,6 +84,7 @@ ugreen wind [on|off]                            # wind noise reduction (Studio P
 ugreen duallink on|off                          # off disconnects the other device
 ugreen hires on|off                             # Hi-Res audio / LDAC (turns Dual Link off)
 ugreen button single|double|hold none|anc|game|spatial
+ugreen vol-hold up|down none|next|previous      # Vol+/Vol- press and hold (Studio Pro)
 ugreen voice english|chinese|tones
 ugreen prompt-volume 1-15
 ugreen devices                                  # devices connected via Dual Link
@@ -117,7 +118,7 @@ ugreen-qt --hidden   # start in the system tray (e.g. for autostart)
 ```
 
 The window title shows the model name the headphones report over Bluetooth. Controls a model
-doesn't have, such as wind noise reduction on the Max5c, are hidden.
+doesn't have, such as wind noise reduction and the volume-button actions on the Max5c, are hidden.
 
 The app shows every setting and updates straight away when you change something with the
 headphone buttons or the phone app. The tray icon shows battery and ANC mode on hover. Its
@@ -141,11 +142,11 @@ before using the CLI. The CLI tells you if the channel is busy.
 - Turning Dual Link off works by disconnecting the other device, the same way the official
   app does it, so it needs a second device to be connected.
 - Tested with the HiTune Max5c and the Studio Pro, which use the same protocol. The Studio Pro
-  adds wind noise reduction. Other UGREEN models built on the same Jieli chipset may work too,
+  adds wind noise reduction and press-and-hold actions for the volume buttons. Other UGREEN models built on the same Jieli chipset may work too,
   but the command values could differ.
 - The model name comes from the Bluetooth device name. Both models report the same Bluetooth
-  device ID (Jieli `05D6:000A`), so that can't tell them apart. Wind noise reduction is shown
-  when the status reply is long enough to include it, not based on the name.
+  device ID (Jieli `05D6:000A`), so that can't tell them apart. The Studio Pro controls are shown
+  when the status reply is long enough to include them, not based on the name.
 
 ## Protocol
 
@@ -175,6 +176,8 @@ a setting changes.
 | `0f` | connection state | `00` (query). Reply is `01 02` with Dual Link off, `01 02 02 02` with it on (not fully decoded). |
 | `11` | prompt volume | `01`–`0f` |
 | `12` | spatial sound | `00` / `01` |
+| `14` | Vol+ press-and-hold action | `00` none, `04` next track, `05` previous track (Studio Pro) |
+| `15` | Vol− press-and-hold action | same values as `14` (Studio Pro) |
 | `17` | wind noise reduction | `00` / `01` (Studio Pro) |
 
 Addresses are sent as 6 bytes in reverse order. For example, `AA:BB:CC:DD:EE:FF` is sent as `ff ee dd cc bb aa`.
@@ -193,6 +196,8 @@ Status reply (`04`) layout. The Max5c sends 22 bytes, the Studio Pro 30:
 | 16 | voice prompts |
 | 19 | prompt volume |
 | 20 | spatial sound |
+| 22 | Vol+ hold action (30-byte reply only) |
+| 23 | Vol− hold action (30-byte reply only) |
 | 25 | wind noise reduction (30-byte reply only) |
 
 ## How it was reverse-engineered

@@ -29,6 +29,8 @@ TOGGLE_LABELS = [("game", "Game mode"), ("spatial", "Spatial sound"),
 BUTTON_SLOT_LABELS = [("single", "Single click"), ("double", "Double click"), ("hold", "Press and hold")]
 BUTTON_ACTION_LABELS = [("none", "No action"), ("anc", "ANC On/Off/Ambient"),
                         ("game", "Game mode"), ("spatial", "Spatial audio")]
+VOL_BUTTON_LABELS = [("up", "Vol+ hold"), ("down", "Vol− hold")]
+VOL_ACTION_LABELS = [("none", "No action"), ("previous", "Previous track"), ("next", "Next track")]
 VOICE_LABELS = [("english", "English"), ("chinese", "Chinese"), ("tones", "Tones only")]
 
 
@@ -223,7 +225,23 @@ class Window(QWidget):
             cb.activated.connect(lambda i, s=slot, c=cb: self.want_button.emit(s, c.itemData(i)))
             self.button_combos[slot] = cb
             form.addRow(label, cb)
-        mid.addWidget(box)
+        right = QVBoxLayout()
+        right.addWidget(box)
+
+        # Volume buttons (press and hold): only on models that have it
+        self.vol_box = QGroupBox("Volume buttons")
+        form = QFormLayout(self.vol_box)
+        self.vol_combos = {}
+        for key, label in VOL_BUTTON_LABELS:
+            cb = self._combo(VOL_ACTION_LABELS)
+            cb.activated.connect(lambda i, k=key, c=cb:
+                                 self.send(ug.VOL_BUTTONS[k], ug.VOL_ACTIONS[c.itemData(i)]))
+            self.vol_combos[key] = cb
+            form.addRow(label, cb)
+        self.vol_box.setVisible(False)
+        right.addWidget(self.vol_box)
+        right.addStretch()
+        mid.addLayout(right)
         root.addLayout(mid)
 
         # Voice prompts
@@ -438,6 +456,10 @@ class Window(QWidget):
         self.duallink.setToolTip("Turn Hi-Res audio off to use Dual Link" if st["hires"] else "")
         for slot, cb in self.button_combos.items():
             self._select(cb, st["buttons"][slot])
+        self.vol_box.setVisible(st["vol_hold"] is not None)
+        for key, cb in self.vol_combos.items():
+            if st["vol_hold"]:
+                self._select(cb, st["vol_hold"][key])
         self._select(self.voice, st["voice"])
         if not self.prompt_vol.isSliderDown():
             self.prompt_vol.blockSignals(True)

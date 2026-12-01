@@ -35,6 +35,8 @@ CMD_VOICE = 0x0C
 CMD_DEVICES = 0x0D
 CMD_PROMPT_VOLUME = 0x11
 CMD_SPATIAL = 0x12
+CMD_VOL_UP_HOLD = 0x14   # Vol+ press-and-hold action (VOL_ACTIONS; Studio Pro)
+CMD_VOL_DOWN_HOLD = 0x15 # Vol- press-and-hold action
 CMD_WIND = 0x17         # wind noise reduction 00/01 (Studio Pro; not on the Max5c)
 
 ANC = {"off": 0xA0, "ultra": 0xA1, "general": 0xB1, "gentle": 0xC1, "ambient": 0xA2}
@@ -42,15 +44,19 @@ EQ = {"classic": 0x00, "jazz": 0x01, "electronic": 0x02, "popular": 0x03,
       "classical": 0x04, "rock": 0x05, "bass": 0x06, "treble": 0x07}
 VOICE = {"english": 0x00, "chinese": 0x01, "tones": 0x02}   # tones = beeps instead of spoken prompts
 BUTTON_ACTIONS = {"none": 0x00, "anc": 0x08, "game": 0x07, "spatial": 0x0B}
+VOL_ACTIONS = {"none": 0x00, "next": 0x04, "previous": 0x05}
+VOL_BUTTONS = {"up": CMD_VOL_UP_HOLD, "down": CMD_VOL_DOWN_HOLD}
 BUTTON_SLOTS = {"single": 0, "double": 1, "hold": 3}   # offsets inside the 0a payload
 TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL, "wind": CMD_WIND}
 
 # Status reply (cmd 04) layout, all confirmed by changing the setting and diffing:
 #   0 battery %   3 ANC   4 EQ   5 dual link   6 game   7 hi-res
 #   8..15 button payload   16 voice prompt   19 prompt volume   20 spatial
-#   25 wind noise reduction (only in the longer 30-byte reply, e.g. Studio Pro)
+# Only in the longer 30-byte reply (e.g. Studio Pro):
+#   22 Vol+ hold action   23 Vol- hold action   25 wind noise reduction
 ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME, ST_HIRES = 0, 3, 4, 5, 6, 7
 ST_BUTTONS, ST_VOICE, ST_PROMPT_VOLUME, ST_SPATIAL = 8, 16, 19, 20
+ST_VOL_HOLD = {"up": 22, "down": 23}
 ST_WIND = 25
 
 
@@ -269,6 +275,8 @@ class Headphones:
             "prompt_volume": s[ST_PROMPT_VOLUME],
             "buttons": {slot: name_of(BUTTON_ACTIONS, b[i]) for slot, i in BUTTON_SLOTS.items()},
             "buttons_raw": bytes(b),
+            "vol_hold": ({k: name_of(VOL_ACTIONS, s[i]) for k, i in ST_VOL_HOLD.items()}
+                         if len(s) > max(ST_VOL_HOLD.values()) else None),
             "raw": s,
             "model": self.name,
         }
@@ -334,6 +342,8 @@ def show_status(hp):
         ("prompts", f"volume {st['prompt_volume']}/15"),
     ]
     rows += [(f"btn {slot}", act) for slot, act in st["buttons"].items()]
+    if st["vol_hold"] is not None:
+        rows += [(f"vol{'+' if k == 'up' else '-'} hold", act) for k, act in st["vol_hold"].items()]
     for k, v in rows:
         print(f"{k + ':':<12}{v}")
     if os.environ.get("UGREEN_DEBUG"):
@@ -356,6 +366,9 @@ def main():
     b = sub.add_parser("button", help="set ANC button action, e.g. 'button double game'")
     b.add_argument("slot", choices=list(BUTTON_SLOTS))
     b.add_argument("what", choices=list(BUTTON_ACTIONS))
+    vh = sub.add_parser("vol-hold", help="Vol+/Vol- press-and-hold action (Studio Pro)")
+    vh.add_argument("button", choices=list(VOL_BUTTONS))
+    vh.add_argument("what", choices=list(VOL_ACTIONS))
     sub.add_parser("voice", help="voice prompt language").add_argument("lang", choices=list(VOICE))
     v = sub.add_parser("prompt-volume", help="voice prompt volume 1-15")
     v.add_argument("level", type=int, choices=range(1, 16), metavar="1-15")
@@ -409,6 +422,11 @@ def main():
         elif a == "button":
             hp.set_button(args.slot, args.what)
             print(f"button {args.slot}: {args.what}")
+        elif a == "vol-hold":
+            if hp.status()["vol_hold"] is None:
+                sys.exit(f"{hp.name} doesn't have configurable volume buttons.")
+            hp.request(VOL_BUTTONS[args.button], VOL_ACTIONS[args.what])
+            print(f"vol {args.button} hold: {args.what}")
         elif a == "voice":
             hp.request(CMD_VOICE, VOICE[args.lang])
             print(f"voice: {args.lang}")
