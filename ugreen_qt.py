@@ -156,6 +156,7 @@ class Window(QWidget):
         self.connected = False
         self.last = {}
         self.controls = []
+        self.button_labels = []
 
         root = QVBoxLayout(self)
 
@@ -218,27 +219,31 @@ class Window(QWidget):
 
         # ANC button
         box = QGroupBox("ANC button")
-        form = QFormLayout(box)
+        form = self._button_form(box)
         self.button_combos = {}
         for slot, label in BUTTON_SLOT_LABELS:
             cb = self._combo(BUTTON_ACTION_LABELS)
             cb.activated.connect(lambda i, s=slot, c=cb: self.want_button.emit(s, c.itemData(i)))
             self.button_combos[slot] = cb
-            form.addRow(label, cb)
+            form.addRow(self._button_label(label, form), cb)
         right = QVBoxLayout()
         right.addWidget(box)
 
         # Volume buttons (press and hold): only on models that have it
         self.vol_box = QGroupBox("Volume buttons")
-        form = QFormLayout(self.vol_box)
+        form = self._button_form(self.vol_box)
         self.vol_combos = {}
         for key, label in VOL_BUTTON_LABELS:
             cb = self._combo(VOL_ACTION_LABELS)
             cb.activated.connect(lambda i, k=key, c=cb:
                                  self.send(ug.VOL_BUTTONS[k], ug.VOL_ACTIONS[c.itemData(i)]))
             self.vol_combos[key] = cb
-            form.addRow(label, cb)
+            form.addRow(self._button_label(label, form), cb)
         self.vol_box.setVisible(False)
+        # line up the two groups' dropdowns: every label as wide as the widest
+        w = max(lbl.sizeHint().width() for lbl in self.button_labels)
+        for lbl in self.button_labels:
+            lbl.setFixedWidth(w)
         right.addWidget(self.vol_box)
         right.addStretch()
         mid.addLayout(right)
@@ -322,6 +327,18 @@ class Window(QWidget):
         group.addButton(b)
         self.controls.append(b)
         return b
+
+    @staticmethod
+    def _button_form(box):
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)   # dropdowns fill the row
+        return form
+
+    def _button_label(self, text, form):
+        lbl = QLabel(text)
+        lbl.setAlignment((form.labelAlignment() & Qt.AlignHorizontal_Mask) | Qt.AlignVCenter)   # keep the style's alignment
+        self.button_labels.append(lbl)
+        return lbl
 
     def _combo(self, items):
         cb = QComboBox()
