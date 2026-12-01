@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control UGREEN HiTune Max5c headphones from Linux & Windows over RFCOMM.
+"""Control UGREEN headphones (HiTune Max5c, Studio Pro) from Linux & Windows over RFCOMM.
 
 Protocol reverse-engineered from Android HCI snoop logs of the UGREEN app:
   request:  aa bb cc <cmd> <len> <data...> <crc16 lo> <crc16 hi>
@@ -35,6 +35,7 @@ CMD_VOICE = 0x0C
 CMD_DEVICES = 0x0D
 CMD_PROMPT_VOLUME = 0x11
 CMD_SPATIAL = 0x12
+CMD_WIND = 0x17         # wind noise reduction 00/01 (Studio Pro; not on the Max5c)
 
 ANC = {"off": 0xA0, "ultra": 0xA1, "general": 0xB1, "gentle": 0xC1, "ambient": 0xA2}
 EQ = {"classic": 0x00, "jazz": 0x01, "electronic": 0x02, "popular": 0x03,
@@ -42,13 +43,15 @@ EQ = {"classic": 0x00, "jazz": 0x01, "electronic": 0x02, "popular": 0x03,
 VOICE = {"english": 0x00, "chinese": 0x01, "tones": 0x02}   # tones = beeps instead of spoken prompts
 BUTTON_ACTIONS = {"none": 0x00, "anc": 0x08, "game": 0x07, "spatial": 0x0B}
 BUTTON_SLOTS = {"single": 0, "double": 1, "hold": 3}   # offsets inside the 0a payload
-TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL}
+TOGGLES = {"game": CMD_GAME, "spatial": CMD_SPATIAL, "wind": CMD_WIND}
 
 # Status reply (cmd 04) layout, all confirmed by changing the setting and diffing:
 #   0 battery %   3 ANC   4 EQ   5 dual link   6 game   7 hi-res
 #   8..15 button payload   16 voice prompt   19 prompt volume   20 spatial
+#   25 wind noise reduction (only in the longer 30-byte reply, e.g. Studio Pro)
 ST_BATTERY, ST_ANC, ST_EQ, ST_DUALLINK, ST_GAME, ST_HIRES = 0, 3, 4, 5, 6, 7
 ST_BUTTONS, ST_VOICE, ST_PROMPT_VOLUME, ST_SPATIAL = 8, 16, 19, 20
+ST_WIND = 25
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -72,11 +75,36 @@ BUSY_ERRNOS = {16, 10048}   # EBUSY on Linux, WSAEADDRINUSE on Windows
 WIN_BT_DEVICES = r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices"
 
 
+def find_device() -> tuple:
+    """(address, name) of a paired UGREEN device."""
+    if sys.platform == "win32":
+        return _find_device_windows()
+    return _find_device_bluez()
+
+
 def find_addr() -> str:
     """Bluetooth address of a paired UGREEN device."""
-    if sys.platform == "win32":
-        return _find_addr_windows()
-    return _find_addr_bluez()
+    return find_device()[0]
+
+
+def device_name(addr: str) -> str:
+    """Name the headphones report over Bluetooth (e.g. "UGREEN Studio Pro"), or "" if unknown."""
+    try:
+        if sys.platform == "win32":
+            import winreg
+            key = WIN_BT_DEVICES + "\\" + addr.replace(":", "").lower()
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                return _decode_win_name(winreg.QueryValueEx(k, "Name")[0])
+        out = subprocess.run(["bluetoothctl", "info", addr], capture_output=True,
+                             text=True, timeout=5).stdout
+        m = re.search(r"^\s*Name: (.+)$", _strip_ansi(out), re.M)
+        return m.group(1).strip() if m else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)   # newer bluetoothctl colours some lines
 
 
 def _decode_win_name(raw) -> str:
@@ -85,7 +113,7 @@ def _decode_win_name(raw) -> str:
     return str(raw)
 
 
-def _find_addr_windows() -> str:
+def _find_device_windows() -> tuple:
     """Read paired devices from the registry: one subkey per device, named by its
     address (12 hex digits), with the device name in a binary "Name" value."""
     import winreg
@@ -110,12 +138,12 @@ def _find_addr_windows() -> str:
             except OSError:
                 continue
             if name.upper().startswith(NAME_PREFIX):
-                return ":".join(sub[j:j + 2] for j in range(0, 12, 2)).upper()
+                return ":".join(sub[j:j + 2] for j in range(0, 12, 2)).upper(), name
     raise UgreenError("No paired UGREEN headphones found. Pair them in Windows Bluetooth "
                       "settings first, or pass --addr / set UGREEN_ADDR.")
 
 
-def _find_addr_bluez() -> str:
+def _find_device_bluez() -> tuple:
     """Bluetooth address of a paired UGREEN device (a connected one if possible)."""
     found = []
     for which in ("Connected", "Paired"):
@@ -124,8 +152,8 @@ def _find_addr_bluez() -> str:
                                  text=True, timeout=5).stdout
         except (OSError, subprocess.TimeoutExpired) as e:
             raise UgreenError(f"Could not run bluetoothctl: {e}") from e
-        out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)   # newer bluetoothctl colours some lines
-        found = re.findall(rf"^\s*Device ([0-9A-F:]{{17}}) {NAME_PREFIX}", out, re.M | re.I)
+        found = re.findall(rf"^\s*Device ([0-9A-F:]{{17}}) ({NAME_PREFIX}.*?)\s*$",
+                           _strip_ansi(out), re.M | re.I)
         if found:
             return found[0]
     raise UgreenError("No paired UGREEN headphones found. Pair them first, "
@@ -142,7 +170,12 @@ class UgreenError(Exception):
 
 class Headphones:
     def __init__(self, addr: str = None, timeout: float = 3.0):
-        addr = addr or find_addr()
+        if addr:
+            name = device_name(addr)
+        else:
+            addr, name = find_device()
+        self.addr = addr
+        self.name = name or "UGREEN headphones"
         self.sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
         self.sock.settimeout(timeout)
         try:
@@ -229,6 +262,7 @@ class Headphones:
             "eq": name_of(EQ, s[ST_EQ]),
             "game": bool(s[ST_GAME]),
             "spatial": bool(s[ST_SPATIAL]),
+            "wind": bool(s[ST_WIND]) if len(s) > ST_WIND else None,   # None: not supported
             "duallink": bool(s[ST_DUALLINK]),
             "hires": bool(s[ST_HIRES]),
             "voice": name_of(VOICE, s[ST_VOICE]),
@@ -236,6 +270,7 @@ class Headphones:
             "buttons": {slot: name_of(BUTTON_ACTIONS, b[i]) for slot, i in BUTTON_SLOTS.items()},
             "buttons_raw": bytes(b),
             "raw": s,
+            "model": self.name,
         }
 
     def set_button(self, slot: str, action: str, current: bytes = None) -> None:
@@ -283,11 +318,16 @@ class Headphones:
 def show_status(hp):
     st = hp.status()
     rows = [
+        ("model", st["model"]),
         ("battery", f"{st['battery']}%"),
         ("anc", st["anc"]),
         ("eq", st["eq"]),
         ("game", "on" if st["game"] else "off"),
         ("spatial", "on" if st["spatial"] else "off"),
+    ]
+    if st["wind"] is not None:
+        rows.append(("wind", "on" if st["wind"] else "off"))
+    rows += [
         ("dual link", "on" if st["duallink"] else "off"),
         ("hi-res", "on (LDAC)" if st["hires"] else "off"),
         ("voice", st["voice"]),
@@ -301,7 +341,7 @@ def show_status(hp):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="ugreen", description="Control UGREEN HiTune Max5c headphones")
+    p = argparse.ArgumentParser(prog="ugreen", description="Control UGREEN headphones")
     p.add_argument("--addr", default=os.environ.get("UGREEN_ADDR"),
                    help="Bluetooth address (default: auto-detect a paired UGREEN device)")
     sub = p.add_subparsers(dest="action", required=True)
@@ -309,8 +349,9 @@ def main():
     sub.add_parser("battery", help="battery percentage")
     sub.add_parser("anc", help="set noise control mode").add_argument("mode", choices=list(ANC))
     sub.add_parser("eq", help="set EQ preset").add_argument("preset", choices=list(EQ))
-    for name in ("game", "spatial"):
-        sub.add_parser(name, help=f"turn {name} on or off (no argument: toggle)") \
+    for name, what in (("game", "game mode"), ("spatial", "spatial sound"),
+                       ("wind", "wind noise reduction (Studio Pro)")):
+        sub.add_parser(name, help=f"turn {what} on or off (no argument: toggle)") \
            .add_argument("state", nargs="?", choices=["on", "off"])
     b = sub.add_parser("button", help="set ANC button action, e.g. 'button double game'")
     b.add_argument("slot", choices=list(BUTTON_SLOTS))
@@ -346,8 +387,12 @@ def main():
             print(f"eq: {args.preset}")
         elif a in TOGGLES:
             state = args.state
-            if state is None:
-                state = "off" if hp.status()[a] else "on"
+            if a == "wind" or state is None:
+                current = hp.status()[a]
+                if current is None:
+                    sys.exit(f"{hp.name} doesn't have wind noise reduction.")
+                if state is None:
+                    state = "off" if current else "on"
             hp.request(TOGGLES[a], 1 if state == "on" else 0)
             print(f"{a}: {state}")
         elif a == "hires":

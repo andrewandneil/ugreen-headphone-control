@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qt front end for ugreen.py: window + system tray for UGREEN HiTune Max5c."""
+"""Qt front end for ugreen.py: window + system tray for UGREEN headphones."""
 import argparse
 import os
 import sys
@@ -24,7 +24,8 @@ ANC_LABELS = [("off", "Off"), ("ambient", "Ambient"), ("gentle", "Gentle"),
 EQ_LABELS = [("classic", "Classic"), ("jazz", "Jazz"), ("electronic", "Electronic"),
              ("popular", "Popular"), ("classical", "Classical"), ("rock", "Rock"),
              ("bass", "Bass"), ("treble", "Treble")]
-TOGGLE_LABELS = [("game", "Game mode"), ("spatial", "Spatial sound")]
+TOGGLE_LABELS = [("game", "Game mode"), ("spatial", "Spatial sound"),
+                 ("wind", "Wind noise reduction")]   # wind: shown only if the model has it
 BUTTON_SLOT_LABELS = [("single", "Single click"), ("double", "Double click"), ("hold", "Press and hold")]
 BUTTON_ACTION_LABELS = [("none", "No action"), ("anc", "ANC On/Off/Ambient"),
                         ("game", "Game mode"), ("spatial", "Spatial audio")]
@@ -147,7 +148,8 @@ class Window(QWidget):
 
     def __init__(self, addr):
         super().__init__()
-        self.setWindowTitle("UGREEN HiTune Max5c")
+        self.model = "UGREEN headphones"   # replaced by the Bluetooth name once connected
+        self.setWindowTitle(self.model)
         self.setWindowIcon(app_icon())
         self.connected = False
         self.last = {}
@@ -156,7 +158,8 @@ class Window(QWidget):
         root = QVBoxLayout(self)
 
         head = QHBoxLayout()
-        head.addWidget(QLabel("<b>UGREEN HiTune Max5c</b>"))
+        self.title_label = QLabel(f"<b>{self.model}</b>")
+        head.addWidget(self.title_label)
         head.addStretch()
         self.battery = QProgressBar()
         self.battery.setRange(0, 100)
@@ -200,6 +203,7 @@ class Window(QWidget):
         for key, label in TOGGLE_LABELS:
             c = QCheckBox(label)
             c.clicked.connect(lambda checked, k=key: self.send(ug.TOGGLES[k], int(checked)))
+            c.setVisible(key != "wind")   # until we know the model supports it
             self.toggles[key] = c
             self.controls.append(c)
             col.addWidget(c)
@@ -333,6 +337,7 @@ class Window(QWidget):
         for key, label in TOGGLE_LABELS:
             a = QAction(label, self, checkable=True)
             a.triggered.connect(lambda checked, k=key: self.send(ug.TOGGLES[k], int(checked)))
+            a.setVisible(key != "wind")
             menu.addAction(a)
             self.tray_toggles[key] = a
         menu.addSeparator()
@@ -340,7 +345,7 @@ class Window(QWidget):
         self.tray_menu = menu
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.on_tray_activated)
-        self.tray.setToolTip("UGREEN HiTune Max5c")
+        self.tray.setToolTip(self.model)
         self.tray.show()
 
     def on_tray_activated(self, reason):
@@ -414,6 +419,10 @@ class Window(QWidget):
             self.connected = True
             self.set_controls_enabled(True)
             self.timer.setInterval(REFRESH_MS)
+        if st["model"] != self.model:
+            self.model = st["model"]
+            self.setWindowTitle(self.model)
+            self.title_label.setText(f"<b>{self.model}</b>")
         self.state_label.setText("Connected")
         self.battery.setValue(st["battery"])
         if st["anc"] in self.anc_buttons:
@@ -421,7 +430,8 @@ class Window(QWidget):
         if st["eq"] in self.eq_buttons:
             self.eq_buttons[st["eq"]].setChecked(True)
         for key, c in self.toggles.items():
-            c.setChecked(st[key])
+            c.setVisible(st[key] is not None)
+            c.setChecked(bool(st[key]))
         self.duallink.setChecked(st["duallink"])
         self.hires.setChecked(st["hires"])
         self.duallink.setEnabled(not st["hires"])
@@ -439,8 +449,9 @@ class Window(QWidget):
             if st["anc"] in self.tray_anc_actions:
                 self.tray_anc_actions[st["anc"]].setChecked(True)
             for key, a in self.tray_toggles.items():
-                a.setChecked(st[key])
-            self.tray.setToolTip(f"UGREEN HiTune Max5c\nBattery {st['battery']}% · ANC {anc_label}")
+                a.setVisible(st[key] is not None)
+                a.setChecked(bool(st[key]))
+            self.tray.setToolTip(f"{self.model}\nBattery {st['battery']}% · ANC {anc_label}")
 
     @Slot(list)
     def on_devices(self, devs):
@@ -455,7 +466,7 @@ class Window(QWidget):
         self.state_label.setText("Not connected: " + msg.splitlines()[0])
         self.timer.setInterval(RETRY_MS)
         if self.tray:
-            self.tray.setToolTip("UGREEN HiTune Max5c\nNot connected")
+            self.tray.setToolTip(f"{self.model}\nNot connected")
 
     # ---- lifecycle ----
     def closeEvent(self, event):
@@ -487,7 +498,7 @@ def app_icon():
 
 
 def main():
-    p = argparse.ArgumentParser(description="UGREEN HiTune Max5c control panel")
+    p = argparse.ArgumentParser(description="UGREEN headphones control panel")
     p.add_argument("--addr", default=os.environ.get("UGREEN_ADDR"),
                    help="Bluetooth address (default: auto-detect a paired UGREEN device)")
     p.add_argument("--hidden", action="store_true", help="start in the system tray")
